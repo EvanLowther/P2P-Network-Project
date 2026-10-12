@@ -1,0 +1,24 @@
+# Runtime output (never commit shared data files or logs)
+peer_*/
+log_peer_*.log
+runs/
+
+# Official sample zips from Canvas (each teammate downloads them; see samples/README.md)
+samples/*
+!samples/README.md
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# Submission archives
+*.tar
+*.tar.gz
+*.zip
+
+# Editor / local tooling
+.DS_Store
+.vscode/
+.idea/
