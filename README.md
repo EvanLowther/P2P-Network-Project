@@ -6,6 +6,8 @@
 - Labib Hossain 
 - Lauren Hylan
 
+Branches, pull requests and reviews: see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Requirements
 - Python 3.10+ (standard library only for the peer program)
 - `pytest` for the unit tests: `pip install -r requirements-dev.txt`
