@@ -12,33 +12,55 @@ Several connection threads read and write at the same time, so guard the
 file handle with a lock (seek + read/write must happen together).
 """
 
-from config import CommonConfig
 
+from config import CommonConfig
+import os
+import threading 
 
 class PieceStorage:
     def __init__(self, peer_dir: str, config: CommonConfig, has_file: bool):
-        """Open (seed) or create and preallocate (leecher) the data file.
+        #Open or create the data file depending on if you are a seeder or leecher
+        #Seeder has full file already and leecher is downloading file (reserve space)
+        #Create peer_direcory if it doesnt exist
+        self.config = config 
+        self.lock = threading.Lock() #Lock per storage object so threads take turns on the file
+        os.makedirs(peer_dir, exist_ok=True)
+        self._path = os.path.join(peer_dir, config.file_name)
 
-        Create `peer_dir` if it does not exist.
-        """
-        raise NotImplementedError  # TODO(team)
+        if has_file:
+            actual = os.path.getsize(self._path)
+            if actual != config.file_size: #Reject wrong file in seed folder before opening
+                raise ValueError(f"{self._path} is {actual} bytes, expeced {config.file_size}")
+            self.file = open(self._path, "r+b") #seed file, contents kept, read and write in binary
+        else:
+            self.file = open(self._path, "w+b") #Leacher creates file or writes over(wipes) partial one
+            self.file.truncate(config.file_size) #If file smaller than config fill until their sizes match
 
     @property
     def path(self) -> str:
-        """Full path of the data file."""
-        raise NotImplementedError  # TODO(team)
+        return self._path #Returns path 
 
     def read_piece(self, index: int) -> bytes:
-        """Return the bytes of piece `index` (config.piece_length(index) long)."""
-        raise NotImplementedError  # TODO(team)
+        #Returns bytes of index piece
+        offset = index * self.config.piece_size
+        length = self.config.piece_length(index)
+        with self.lock:
+            self.file.seek(offset)
+            return self.file.read(length)
 
     def write_piece(self, index: int, data: bytes) -> None:
-        """Write piece `index` at its offset.
 
-        Raise ValueError if len(data) != config.piece_length(index).
-        """
-        raise NotImplementedError  # TODO(team)
+        #Checks that length first so we do not write to a wrong file
+        size = self.config.piece_length(index)
+        if len(data) != size: raise ValueError(f"piece {index} should be {size} bytes not {len(data)}") 
+        offset = index * self.config.piece_size
+        with self.lock:
+            self.file.seek(offset) #Move to proper byte 
+            self.file.write(data) #Write piece 
+            self.file.flush() #Writes buffered data to be read
+
 
     def close(self) -> None:
-        """Flush and close the file."""
-        raise NotImplementedError  # TODO(team)
+        #Takes lock to ensure that it does not close file while a thread is reading/writing
+        with self.lock:
+            self.file.close()

@@ -22,20 +22,23 @@ class CommonConfig:
 
     @property
     def num_pieces(self) -> int:
-        """Total number of pieces: file_size / piece_size rounded UP.
-
-        Example: 10,000,232 / 32,768 -> 306 pieces.
-        """
-        raise NotImplementedError  # TODO(team)
+        #Function returns the total number of pieces that our file is split into
+        #file_size / piece_size rounded up
+        #Example: 100,000,232 / 32,768 = 305.18 so round to 306
+        result = self.file_size // self.piece_size
+        if self.file_size % self.piece_size != 0:
+            result += 1
+        return result
+        
 
     def piece_length(self, index: int) -> int:
-        """Size in bytes of piece `index`.
+        #Get the piece length of eahc byte. Each piece is piece_size except maybe the last one
+        if index < 0 or index >= self.num_pieces:
+            raise IndexError ##Error is index is outside of [0, num_pieces)
+        startByte = index * self.piece_size 
+        leftover = self.file_size - startByte
+        return min(leftover, self.piece_size)
 
-        Every piece is piece_size bytes except possibly the last one, which holds
-        whatever is left over (5,992 bytes in the example above). Raise
-        IndexError for an index outside [0, num_pieces).
-        """
-        raise NotImplementedError  # TODO(team)
 
 
 @dataclass
@@ -47,17 +50,53 @@ class PeerInfo:
 
 
 def load_common(path: str = "Common.cfg") -> CommonConfig:
-    """Read Common.cfg and return a CommonConfig.
+    #Parse Common.cfg and return CommonConfig
+    values = {}
+    with open(path, "r") as file:
+        for line in file:
+            key, value = line.split()
+            values[key] = value
+    required = [
+        "NumberOfPreferredNeighbors",
+        "UnchokingInterval",
+        "OptimisticUnchokingInterval",
+        "FileName",
+        "FileSize",
+        "PieceSize"
+    ]
 
-    Raise ValueError if a required key is missing.
-    """
-    raise NotImplementedError  # TODO(team)
+    for key in required:
+        if key not in values:
+            raise ValueError(f"Common.cfg is missing {key}") #Error since key is missing
+    
+    return CommonConfig(
+        num_preferred=int(values["NumberOfPreferredNeighbors"]),
+        unchoke_interval=int(values["UnchokingInterval"]),
+        optimistic_interval=int(values["OptimisticUnchokingInterval"]),
+        file_name=values["FileName"],
+        file_size=int(values["FileSize"]),
+        piece_size=int(values["PieceSize"])
+    )
+
 
 
 def load_peers(path: str = "PeerInfo.cfg") -> list[PeerInfo]:
-    """Read PeerInfo.cfg and return the peers IN FILE ORDER.
+    #Read PeerInfo.cfg and then returns the peers in file order
 
-    Order matters: a peer dials every peer listed above it and accepts
-    connections from every peer listed below it.
-    """
-    raise NotImplementedError  # TODO(team)
+    peers = []
+    with open(path, "r") as file:
+        for line in file:
+            parts = line.split()
+            #Ensure that all 4 pieces data in the file is actually in it
+            if not parts:
+                continue
+
+            peer_id, host, port, has_file = parts
+            
+            peers.append(PeerInfo(
+                peer_id = int(peer_id),
+                host = host,
+                port = int(port),
+                has_file = (has_file == "1")
+            ))
+    return peers 
