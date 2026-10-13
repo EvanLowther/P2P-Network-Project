@@ -6,7 +6,6 @@
 - Labib Hossain 
 - Lauren Hylan
 
-Branches, pull requests and reviews: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Requirements
 - Python 3.10+ (standard library only for the peer program)
@@ -79,24 +78,49 @@ cd ../.. && python tools/verify_run.py runs/small
 
 ## Progress checklist
 
-**Foundations (no networking)**
-- [ ] `config.py`: parse `Common.cfg` and `PeerInfo.cfg`; piece count and last-piece size (`tests/test_config.py`)
-- [ ] `bitfield.py`: pack/unpack, piece 0 = high bit, spare bits zero (`tests/test_bitfield.py`)
-- [ ] `messages.py`: handshake build/parse, all 8 message types, `recv_exact`, `read_message` (`tests/test_messages.py`)
+### Midpoint (due Oct 15, 11:59 pm)
+
+The midpoint requires 500+ lines of code that compiles, plus this README with our names.
+The goal is about 500 lines of code written and the program does not need to run yet. 
+
+**Foundations (no networking)** Each module has its own unit tests.
+- [x] `config.py`: parse `Common.cfg` and `PeerInfo.cfg`; piece count and last-piece size (`tests/test_config.py`)
+- [x] `bitfield.py`: pack/unpack, piece 0 = high bit, spare bits zero (`tests/test_bitfield.py`)
+- [x] `messages.py`: handshake build/parse, all 8 message types, `recv_exact`, `read_message` (`tests/test_messages.py`)
+- [x] `storage.py`: seed reads existing file; leecher preallocates and writes pieces by offset (`tests/test_storage.py`)
 - [ ] `logger.py`: every log line with the exact spec wording, thread-safe, flushed (`tests/test_logger.py`)
-- [ ] `storage.py`: seed reads existing file; leecher preallocates and writes pieces by offset (`tests/test_storage.py`)
 
 **Connecting peers**
-- [ ] `peerProcess.py`: `main()` parses the peer ID and loads configs
-- [ ] Listener thread accepts connections from later peers
-- [ ] Dial every earlier peer, retrying until it is up
-- [ ] Handshake sent and validated (header and expected peer ID)
-- [ ] "makes a connection to" / "is connected from" logs
-- [ ] `connection.py`: per-neighbor receive loop and message dispatch
-- [ ] Checkpoint: 3 peers start in order and connect with correct logs
-
-**Exchanging pieces**
 - [ ] `peer_state.py`: our bitfield, neighbor bitfields, requested set, pending requests (`tests/test_peer_state.py`)
+- [ ] `peerProcess.py`: `main()` parses the peer ID; `__init__` loads configs, storage, logger and state
+- [ ] `peerProcess.py`: listener thread accepts connections from later peers
+- [ ] `peerProcess.py`: dial every earlier peer, retrying until it is up
+- [ ] `peerProcess.py`: handshake sent and validated (header and expected peer ID)
+- [ ] "makes a connection to" / "is connected from" logs
+- [ ] `connection.py`: `send`, `close`, per-neighbor receive loop (`run`) and message dispatch (`handle`)
+- [ ] Optional checkpoint: 3 peers start in order and connect with correct logs
+
+  ```
+  python tools/setup_peers.py
+  rm -f log_peer_*.log
+  python peerProcess.py 1001      # one terminal per peer, in this order
+  python peerProcess.py 1002
+  python peerProcess.py 1003
+  ```
+  After a few seconds, stop them with Ctrl+C and run `cat log_peer_*.log`. 1001 should be
+  connected from 1002 and 1003; 1002 should connect to 1001 and be connected from 1003;
+  1003 should connect to 1001 and 1002.
+
+**Midpoint submission**
+- [x] Team names in this README
+- [ ] About 500 lines of team-written code, with comments in our own words
+- [ ] `python -m py_compile *.py` succeeds (unfinished functions may stay as stubs)
+- [ ] Tests pass for every finished module
+- [ ] Archive submitted on Canvas
+
+### Final (due Dec 1, 11:59 pm)
+
+**Changing pieces**
 - [ ] Send bitfield as the first message (skip it if we have no pieces)
 - [ ] Send `interested` / `not interested` on bitfield, on `have`, and after each new piece
 - [ ] Handle `have` and keep neighbor bitfields up to date
@@ -110,14 +134,6 @@ cd ../.. && python tools/verify_run.py runs/small
 - [ ] Checkpoint: `python tools/run_local.py --peers 3` passes all checks
 - [ ] Checkpoint: small official sample passes (`python tools/run_local.py --sample small`)
 
-**Submission**
-- [ ] Team names filled in above
-- [ ] All `pytest` tests pass and `python -m py_compile *.py` succeeds
-- [ ] Tested with 2, 3 and 6 peers, and with a file smaller than one piece
-- [ ] Archive submitted on Canvas (no data files, peer folders or logs)
-
-### Final (due Dec 1, 11:59 pm, no late submissions)
-
 **Choking and unchoking**
 - [ ] Track bytes downloaded from each neighbor per unchoking interval
 - [ ] `scheduler.py`: `select_preferred()` picks the top k by download rate with random tie-breaks, or a random k if we have the complete file
@@ -130,6 +146,7 @@ cd ../.. && python tools/verify_run.py runs/small
 - [ ] Unit tests for the selection functions
 
 **Testing**
+- [ ] Tested with 2, 3 and 6 peers, and with a file smaller than one piece
 - [ ] Peers started out of order, or late, still connect
 - [ ] Runs with 2 seeds, 10 peers, and a demo-sized file (20 MB+, `PieceSize 16384`)
 - [ ] Large official sample passes (`python tools/run_local.py --sample large`)
@@ -140,5 +157,4 @@ cd ../.. && python tools/verify_run.py runs/small
 - [ ] Clear comments in our own words throughout the code
 - [ ] Final report (1-3 pages): members, degree of completion, how to run, division of work, contribution question, AI-use disclosure
 - [ ] 5-8 minute demo video on multiple machines
-- [ ] Optional: `commit_history.txt` (`git log --oneline --graph --all > commit_history.txt`)
 - [ ] Archive submitted on Canvas

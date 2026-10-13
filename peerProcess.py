@@ -47,7 +47,7 @@ class PeerProcess:
         """Start listener, dial earlier peers, wait on self.done, shutdown()."""
         raise NotImplementedError  # TODO(team)
 
-    # ---------------------------------------------------------- connecting
+    # Connection - DO this section, the functions above, and main.
 
     def listen_loop(self) -> None:
         """Bind to our port (set SO_REUSEADDR), listen, and accept() until
@@ -80,7 +80,7 @@ class PeerProcess:
         """Remove `conn` from self.connections."""
         raise NotImplementedError  # TODO(team)
 
-    # ----------------------------------------------------------- protocol
+    #protocol - Lets wait to complete this section ---------------------------------
 
     def update_choking(self) -> None:
         """MIDPOINT STAND-IN: send 'unchoke' to every neighbor we are still
@@ -105,8 +105,7 @@ class PeerProcess:
         """Close the listening socket and every connection, then close storage
         and the logger."""
         raise NotImplementedError  # TODO(team)
-
-
+    #------------------------------------------------------------------------------
 def main(argv: list[str]) -> int:
     """Parse the peer ID from argv, run the peer, return an exit code.
     Print a usage message and return 1 if the argument is missing or not an int."""
