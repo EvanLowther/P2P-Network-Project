@@ -31,7 +31,8 @@ def to_bytes(pieces: list[bool]) -> bytes:
 
 # Given a byte object 
 # -> Return a list of booleans for the bitfield
-# This function works by iterating through the 
+# This function works by appending an empty list with booleans depending on whether the 
+# the exact bit field in the data for this bit is "1" or "0"
 
 def from_bytes(data: bytes, num_pieces: int) -> list[bool]:
 

@@ -1,19 +1,7 @@
-"""Wire format: the 32-byte handshake and the 8 length-prefixed message types.
+# This file is for encoding the messages sent and decoding the messages received over TCP
 
-Spec:
-  Handshake (32 bytes): b"P2PFILESHARINGPROJ" (18 bytes) + 10 zero bytes
-                        + 4-byte big-endian peer ID.
-  Message: 4-byte big-endian length + 1-byte type + payload.
-           length counts the type byte and the payload, NOT the length field.
-  Payloads: choke/unchoke/interested/not interested -> none
-            have, request -> 4-byte big-endian piece index
-            bitfield      -> bitfield bytes (see bitfield.py)
-            piece         -> 4-byte piece index + piece data
 
-Hints: struct.pack(">I", n) packs a big-endian 4-byte unsigned int.
-socket.recv(n) may return FEWER than n bytes, so always read through recv_exact.
-"""
-
+import struct
 HANDSHAKE_HEADER = b"P2PFILESHARINGPROJ"
 HANDSHAKE_LEN = 32
 
@@ -38,77 +26,114 @@ MESSAGE_NAMES = {
 }
 
 
+
 # ---------------------------------------------------------------- handshake
 
-def build_handshake(peer_id: int) -> bytes:
-    """Return the 32-byte handshake for `peer_id`."""
-    raise NotImplementedError  # TODO(team)
+# Given a peer ID (int)
+# -> Return the 32-byte handshake (bytes): header + 10 zero bytes + peer ID
 
+def build_handshake(peer_id: int) -> bytes:
+    return HANDSHAKE_HEADER + bytes(10) + struct.pack(">I", peer_id)
+
+
+
+# Given 32 bytes of a handshake (bytes)
+# -> Return the peer ID inside it (int)
+# -> Raise ValueError if the length, header, or zero padding is wrong
+# Use indexing in the bytes to turn the last 4 bytes into an int
 
 def parse_handshake(data: bytes) -> int:
-    """Validate a 32-byte handshake and return the peer ID inside it.
+    if(len(data)!= HANDSHAKE_LEN):
+        raise ValueError
+    if(data[0:18] != HANDSHAKE_HEADER or data[18:28]!= bytes(10)):
+        raise ValueError
+    else:
+        return struct.unpack(">I", data[28:32])[0]
+        
 
-    Raise ValueError if the length is wrong, the header is wrong, or the
-    10 padding bytes are not all zero. (Checking that the ID is the one we
-    EXPECTED is the caller's job.)
-    """
-    raise NotImplementedError  # TODO(team)
 
+# Given a socket
+# -> Return the peer ID from the handshake it sends (int)
+# Uses recv_exact to take in the entire 32 byte handshake 
+# -> Uses parse_handshake to parse this to return only the peerID int
 
 def read_handshake(sock) -> int:
-    """Read exactly 32 bytes from `sock` and return parse_handshake() of them."""
-    raise NotImplementedError  # TODO(team)
+    return parse_handshake(recv_exact(sock, HANDSHAKE_LEN))
 
 
 # ----------------------------------------------------------------- messages
 
-def encode(msg_type: int, payload: bytes = b"") -> bytes:
-    """Return length prefix + type byte + payload, ready to sendall()."""
-    raise NotImplementedError  # TODO(team)
 
+# Given a message type (int) and an optional payload (bytes)
+# -> Return the full message ready to send (bytes): length + type + payload
+
+def encode(msg_type: int, payload: bytes = b"") -> bytes:
+    return struct.pack(">IB", 1+ len(payload) ,msg_type) + payload
+
+
+# Given a piece index (int)
+# -> Return a full 'have' message for that piece (bytes)
 
 def encode_have(index: int) -> bytes:
-    raise NotImplementedError  # TODO(team)
+    return encode(HAVE, struct.pack(">I", index))
 
+
+# Given a piece index (int)
+# -> Return a full 'request' message for that piece (bytes)
 
 def encode_request(index: int) -> bytes:
-    raise NotImplementedError  # TODO(team)
+    return encode(REQUEST, struct.pack(">I", index))   
 
+
+# Given a piece index (int) and the piece's data (bytes)
+# -> Return a full 'piece' message (bytes)
 
 def encode_piece(index: int, data: bytes) -> bytes:
-    raise NotImplementedError  # TODO(team)
+    return encode(PIECE,struct.pack(">I", index) + data)
 
+
+# Given the payload of a 'have' or 'request' message (bytes)
+# -> Return the piece index inside it (int)
+# -> Raise ValueError if the payload is not exactly 4 bytes
 
 def decode_index(payload: bytes) -> int:
-    """Return the piece index from a 'have' or 'request' payload.
+    if len(payload) != 4:
+        raise ValueError
+    return struct.unpack(">I",payload)[0]
 
-    Raise ValueError if the payload is not exactly 4 bytes.
-    """
-    raise NotImplementedError  # TODO(team)
 
+# Given the payload of a 'piece' message (bytes)
+# -> Return the piece index and the piece data (tuple of int, bytes)
+# -> Raise ValueError if the payload is shorter than 4 bytes
 
 def decode_piece(payload: bytes) -> tuple[int, bytes]:
-    """Split a 'piece' payload into (index, data).
-
-    Raise ValueError if the payload is shorter than 4 bytes.
-    """
-    raise NotImplementedError  # TODO(team)
+    if len(payload) < 4:
+        raise ValueError
+    return (struct.unpack(">I",payload[0:4])[0],payload[4:])
 
 
 # ---------------------------------------------------------------- socket IO
 
+# Given a socket and a byte count n (int)
+# -> Return exactly n bytes read from the socket (bytes)
+# -> Raise ConnectionError if the socket closes before n bytes arrive
+
 def recv_exact(sock, n: int) -> bytes:
-    """Read exactly n bytes from `sock`, looping over short reads.
+    res = b""
+    while len(res) < n:
+        chunk = sock.recv(n-len(res))
+        if chunk == b"":
+            raise ConnectionError
+        res += chunk        
+    return res
 
-    Raise ConnectionError if the socket closes (recv returns b"") before
-    n bytes arrive.
-    """
-    raise NotImplementedError  # TODO(team)
-
+# Given a socket
+# -> Return one full message as (message type, payload) (tuple of int, bytes)
+# -> Raise ValueError if the length field is 0
 
 def read_message(sock) -> tuple[int, bytes]:
-    """Read one framed message and return (msg_type, payload).
-
-    Raise ValueError if the length field is 0 (there would be no type byte).
-    """
-    raise NotImplementedError  # TODO(team)
+    length = struct.unpack(">I", recv_exact(sock, 4))[0]
+    if length == 0:
+        raise ValueError
+    body = recv_exact(sock, length)
+    return (struct.unpack(">B", body[0:1])[0] , body[1:])
