@@ -5,21 +5,42 @@ pieces 8-15, and so on. Spare bits at the end of the last byte are 0.
 So 306 pieces -> 39 bytes (the last byte uses only its top 2 bits).
 """
 
+# Given the number of pieces (aka the bits in the bitfield) 
+# -> Return number of bytes needed to store them
 
 def num_bytes(num_pieces: int) -> int:
-    """Number of bytes needed to hold `num_pieces` bits."""
-    raise NotImplementedError  # TODO(team)
+    return (num_pieces // 8) + (1 if num_pieces%8 !=0 else 0)
+   
+# Given a list of booleans (respresenting the bitfield)
+# -> Return a byte object b"\x141\x122"
+# This function works by making a bitstring of 1's and 0's using the list of booleans
+# and then cutting up that but string into byte sized pieces and adding those groups of
+# integers representing bytes into a byte array and using bytes to convert
 
+def to_bytes(pieces: list[bool]) -> bytes:
+    bitString = ""
+    for i, piece in enumerate(pieces):
+        bitString += "1" if piece else "0"
+    while len(bitString) != num_bytes(len(pieces)) * 8:
+        bitString += "0"
+    byteList = []
+    for i in range(0, len(bitString), 8):
+        byte = bitString[i:i+8]
+        byteList.append(int(byte, 2))
+    return bytes(byteList)
 
-def to_bytes(bits: list[bool]) -> bytes:
-    """Pack bits[i] (True = we have piece i) into wire format."""
-    raise NotImplementedError  # TODO(team)
-
+# Given a byte object 
+# -> Return a list of booleans for the bitfield
+# This function works by iterating through the 
 
 def from_bytes(data: bytes, num_pieces: int) -> list[bool]:
-    """Unpack a wire bitfield into a list of `num_pieces` booleans.
 
-    Raise ValueError if len(data) != num_bytes(num_pieces). Spare bits are
-    ignored.
-    """
-    raise NotImplementedError  # TODO(team)
+    if len(data) != num_bytes(num_pieces):
+        raise ValueError
+    res = []
+    for i in range(num_pieces):
+        if f"{data[i // 8]:08b}"[i%8] == "1":
+            res.append(True)
+        else:
+            res.append(False)
+    return res 
