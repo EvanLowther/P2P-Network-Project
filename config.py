@@ -1,9 +1,7 @@
 """Parsing for Common.cfg and PeerInfo.cfg.
 
-Spec:
   Common.cfg has one "Key Value" pair per line:
-      NumberOfPreferredNeighbors, UnchokingInterval, OptimisticUnchokingInterval,
-      FileName, FileSize, PieceSize
+    NumberOfPreferredNeighbors, UnchokingInterval, OptimisticUnchokingInterval, fileName, FileSize, PieceSize
   PeerInfo.cfg has one peer per line: "<peer id> <host> <port> <has file 1/0>".
   Blank lines and surrounding whitespace should be ignored in both files.
 """

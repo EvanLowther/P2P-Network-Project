@@ -1,8 +1,7 @@
-"""Writes log_peer_<ID>.log using the exact wording required by the spec.
+"""Writes log_peer_<ID>.
 
-Every line is "<timestamp>: <event text>". The timestamp format is ours to
-choose but must include date, hour, minute and second, and must not itself
-contain ": " (colon + space) so lines stay easy to parse.
+Every line is "<timestamp>: <event text>". The timestamp format must include date, hour, minute and second, 
+and must not contain ": " (colon + space) so lines stay easy to parse.
 
 Event text (A = this peer, B = the other peer):
   Peer A makes a connection to Peer B.

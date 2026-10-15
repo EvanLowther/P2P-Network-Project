@@ -5,10 +5,8 @@ paths (configs, peer_<ID>/, log_peer_<ID>.log) are relative to the current
 directory.
 
 Startup:
-  1. Load both config files and find our own entry (exit with a message if the
-     ID is not in PeerInfo.cfg).
-  2. Create PieceStorage("peer_<ID>", ...), PeerLogger("log_peer_<ID>.log"),
-     and PeerState.
+  1. Load both config files (exit with a message if the ID is not in PeerInfo.cfg).
+  2. Create PieceStorage("peer_<ID>", ...), PeerLogger("log_peer_<ID>.log"), and PeerState.
   3. Start the listener thread on our port.
   4. Dial every peer listed ABOVE us in PeerInfo.cfg.
   5. Wait until check_termination() decides everyone is done, then shut down.
@@ -16,13 +14,10 @@ Startup:
 Connection setup (both directions):
   - Send our handshake, read theirs with read_handshake().
   - Dialing: the ID must equal the peer we dialed. Accepting: the ID must be a
-    peer listed BELOW us that is not already connected. Close the socket
-    otherwise.
+    peer listed BELOW us that is not already connected. Close the socket otherwise.
   - Log made_connection (we dialed) or connected_from (we accepted).
   - start_connection(): see its docstring for the bitfield ordering rule.
 
-Midpoint stand-in for choking: update_choking() unchokes every neighbor.
-The second half replaces only that method's body (see scheduler.py).
 """
 
 import socket

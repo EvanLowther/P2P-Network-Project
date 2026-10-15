@@ -8,8 +8,7 @@ Design: one file, peer_<ID>/<FileName>.
     offset (index * piece_size) as it arrives. When every piece is written the
     file is complete, so there is no separate assembly step.
 
-Several connection threads read and write at the same time, so guard the
-file handle with a lock (seek + read/write must happen together).
+Several connection threads read and write at the same time, so we are going to use a lock.
 """
 
 

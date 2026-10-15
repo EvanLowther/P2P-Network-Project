@@ -1,8 +1,8 @@
-"""All shared state for one peer process, behind a single lock.
+"""All shared state for one peer process, behind a lock.
 
-No sockets here, so everything can be unit tested. Connection threads call
-these methods; each method takes self.lock internally, so callers never need
-to lock themselves. Rule for callers: get what you need from PeerState, THEN
+No sockets here, so we can do our own unit tested. Connection threads call
+these methods. Each method takes self.lock internally, so callers never need
+to lock themselves. Rule for callers: get what you need from PeerState, then
 send on the socket. Never send while holding the lock.
 
 State to keep:
