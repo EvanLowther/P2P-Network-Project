@@ -15,99 +15,174 @@ State to keep:
 """
 
 import random
+import threading
 
 
 class PeerState:
     def __init__(self, num_pieces: int, has_file: bool, rng: random.Random | None = None):
-        """Set our bitfield to all True if has_file, else all False.
+        # Save how many pieces make up the whole file.
+        self.num_pieces = num_pieces
 
-        `rng` drives random piece selection; tests pass random.Random(seed).
-        """
-        raise NotImplementedError  # TODO(team)
+        # A lock stops two connection threads from changing our data at once.
+        self.lock = threading.Lock()
+        self.rng = rng if rng is not None else random.Random()
+
+        # True means we have the piece. A peer with the full file has all True.
+        self.pieces = [has_file] * num_pieces
+        self.count = num_pieces if has_file else 0
+
+        # Keep track of which pieces each neighbor has.
+        self.neighbor_bits = {}
+
+        # Remember pieces we have asked for but haven't received yet.
+        self.requested = set()
+        self.pending = {}
+
+        # Remember which neighbors want pieces from us.
+        self.neighbor_interest = {}
 
     # ------------------------------------------------------------ our pieces
 
     def has_piece(self, index: int) -> bool:
-        raise NotImplementedError  # TODO(team)
+        with self.lock:
+            if index < 0 or index >= self.num_pieces:
+                raise IndexError("Invalid piece index")
+            return self.pieces[index]
 
     def piece_count(self) -> int:
-        raise NotImplementedError  # TODO(team)
+        with self.lock:
+            return self.count
 
     def my_bitfield(self) -> list[bool]:
-        """Return a COPY of our bitfield (safe to use outside the lock)."""
-        raise NotImplementedError  # TODO(team)
+        # Return a copy so other code can't accidentally change our list.
+        with self.lock:
+            return self.pieces.copy()
 
     def am_complete(self) -> bool:
-        raise NotImplementedError  # TODO(team)
+        with self.lock:
+            return self.count == self.num_pieces
 
     def complete_piece(self, nid: int, index: int) -> int:
-        """Record that piece `index` arrived from neighbor `nid`.
+        # This runs after a new piece has been downloaded from a neighbor.
+        with self.lock:
+            if index < 0 or index >= self.num_pieces:
+                raise IndexError("Invalid piece index")
 
-        Mark it as ours, remove it from `requested`, clear pending[nid], and
-        return our new piece count. If we already had it, change nothing and
-        return the current count.
-        """
-        raise NotImplementedError  # TODO(team)
+            # The request is finished, so it no longer needs to be reserved.
+            old_request = self.pending.pop(nid, None)
+            if old_request is not None:
+                self.requested.discard(old_request)
+            self.requested.discard(index)
+
+            # Don't count the same piece twice.
+            if not self.pieces[index]:
+                self.pieces[index] = True
+                self.count += 1
+
+            return self.count
 
     # ------------------------------------------------------- neighbor pieces
 
     def add_neighbor(self, nid: int) -> None:
-        """Start tracking `nid` with an all-False bitfield.
-
-        A neighbor with no pieces may never send a bitfield, so this default
-        matters.
-        """
-        raise NotImplementedError  # TODO(team)
+        # A new neighbor starts with no known pieces until it tells us.
+        with self.lock:
+            if nid not in self.neighbor_bits:
+                self.neighbor_bits[nid] = [False] * self.num_pieces
+                self.neighbor_interest[nid] = False
 
     def set_neighbor_bitfield(self, nid: int, bits: list[bool]) -> None:
-        raise NotImplementedError  # TODO(team)
+        # Store the list of pieces a neighbor sent in its bitfield message.
+        if len(bits) != self.num_pieces:
+            raise ValueError("Neighbor bitfield has the wrong size")
+
+        with self.lock:
+            self.neighbor_bits[nid] = bits.copy()
+            self.neighbor_interest.setdefault(nid, False)
 
     def neighbor_got_piece(self, nid: int, index: int) -> None:
-        """Update `nid`'s bitfield after a 'have' message."""
-        raise NotImplementedError  # TODO(team)
+        # A 'have' message tells us this neighbor now has one more piece.
+        with self.lock:
+            if index < 0 or index >= self.num_pieces:
+                raise IndexError("Invalid piece index")
+            self.neighbor_bits[nid][index] = True
 
     def neighbor_complete(self, nid: int) -> bool:
-        raise NotImplementedError  # TODO(team)
+        with self.lock:
+            if nid not in self.neighbor_bits:
+                return False
+            return all(self.neighbor_bits[nid])
 
     def is_interesting(self, nid: int) -> bool:
-        """True if `nid` has at least one piece we do not have."""
-        raise NotImplementedError  # TODO(team)
+        # A neighbor is interesting if it has a piece that we still need.
+        with self.lock:
+            if nid not in self.neighbor_bits:
+                return False
+
+            for index in range(self.num_pieces):
+                if self.neighbor_bits[nid][index] and not self.pieces[index]:
+                    return True
+            return False
 
     # ---------------------------------------------------------------- requests
 
     def pick_request(self, nid: int) -> int | None:
-        """Choose the next piece to request from `nid`, or None.
+        # Choose a random piece that the neighbor has and we don't have.
+        with self.lock:
+            if nid in self.pending or nid not in self.neighbor_bits:
+                return None
 
-        Pick uniformly at random (using self.rng) among pieces that `nid` has,
-        we do not have, and are not in `requested`. Record the choice in
-        `requested` and pending[nid]. Return None if nothing qualifies OR if
-        `nid` already has a pending request (only one outstanding at a time).
-        """
-        raise NotImplementedError  # TODO(team)
+            choices = []
+            for index in range(self.num_pieces):
+                if (self.neighbor_bits[nid][index]
+                        and not self.pieces[index]
+                        and index not in self.requested):
+                    choices.append(index)
+
+            if not choices:
+                return None
+
+            index = self.rng.choice(choices)
+
+            # Reserve the piece so we don't ask another neighbor for it too.
+            self.requested.add(index)
+            self.pending[nid] = index
+            return index
 
     def release_request(self, nid: int) -> int | None:
-        """Forget the pending request to `nid` (we were choked, or it closed).
-
-        Remove that index from `requested` so another neighbor can supply it.
-        Return the released index, or None if nothing was pending.
-        """
-        raise NotImplementedError  # TODO(team)
+        # If a neighbor chokes us or disconnects, let someone else send it.
+        with self.lock:
+            index = self.pending.pop(nid, None)
+            if index is not None:
+                self.requested.discard(index)
+            return index
 
     # ------------------------------------------------------------- interest
 
     def set_neighbor_interested(self, nid: int, interested: bool) -> None:
-        """Record an 'interested' / 'not interested' message from `nid`."""
-        raise NotImplementedError  # TODO(team)
+        with self.lock:
+            self.neighbor_interest[nid] = interested
 
     def interested_neighbors(self) -> list[int]:
-        raise NotImplementedError  # TODO(team)
+        # Return the IDs of neighbors who currently want our pieces.
+        with self.lock:
+            neighbors = []
+            for nid, interested in self.neighbor_interest.items():
+                if interested:
+                    neighbors.append(nid)
+            return neighbors
 
     # ----------------------------------------------------------- termination
 
     def everyone_complete(self, other_peer_ids: list[int]) -> bool:
-        """True if we AND every peer in `other_peer_ids` have the whole file.
+        # We can stop only when we AND every other peer have the entire file.
+        with self.lock:
+            if self.count != self.num_pieces:
+                return False
 
-        A peer we have not connected to yet counts as NOT complete, so we never
-        quit before late peers have joined and finished.
-        """
-        raise NotImplementedError  # TODO(team)
+            for nid in other_peer_ids:
+                if nid not in self.neighbor_bits:
+                    return False
+                if not all(self.neighbor_bits[nid]):
+                    return False
+
+            return True
