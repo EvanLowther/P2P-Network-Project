@@ -33,6 +33,10 @@ Handler behavior (log with the matching PeerLogger method in every case):
 import threading
 
 from peer_state import PeerState
+from bitfield import from_bytes
+from messages import (
+    CHOKE, UNCHOKE, INTERESTED, NOT_INTERESTED, HAVE, BITFIELD, REQUEST, PIECE, encode, encode_have, encode_request, encode_piece, decode_index, decode_piece, read_message
+)
 
 
 class Connection(threading.Thread):
@@ -42,31 +46,71 @@ class Connection(threading.Thread):
         check_termination() and on_connection_closed().
         """
         super().__init__(daemon=True, name=f"conn-{remote_id}")
-        raise NotImplementedError  # TODO(team)
+        self.sock = sock
+        self.remote_id = remote_id
+        self.process = process
+
+        #implement a lock to prevent multiple threads from sending at the same time
+        self.send_lock = threading.Lock()
+        
+        #start choked by the neighbor, no interest has been sent yet
+        self.choked_by_peer = True
+        self.sent_interested = None
+
+        #choke the neighbor
+        self.choking_peer = True
 
     @property
     def state(self) -> PeerState:
-        raise NotImplementedError  # TODO(team)
+        return self.process.state
 
     # ------------------------------------------------------------- sending
 
     def send(self, data: bytes) -> None:
         """sendall(data) under the send lock. Swallow OSError if the socket
         is already closed (the receive loop will notice and clean up)."""
-        raise NotImplementedError  # TODO(team)
+
+        try:
+            with self.send_lock:
+                self.sock.sendall(data)
+        except OSError:
+            pass  #socket already closed, receive loop will clean up
 
     def close(self) -> None:
         """Close the socket (unblocks the receive loop)."""
-        raise NotImplementedError  # TODO(team)
+
+        try:
+            self.sock.shutdown(2)  #SHUT_RDWR
+        except OSError:
+            pass  #socket already closed
+
+        try:
+            self.sock.close()
+        except OSError:
+            pass  #socket already closed
 
     def update_interest(self) -> None:
         """Send 'interested' or 'not interested' if our interest changed."""
-        raise NotImplementedError  # TODO(team)
+
+        interested = self.state.is_interested(self.remote_id)
+        if interested != self.sent_interested:
+            if interested:
+                self.send(encode(INTERESTED))
+            else:
+                self.send(encode(NOT_INTERESTED))
+            self.sent_interested = interested
 
     def request_next(self) -> None:
         """If unchoked by the peer, ask state.pick_request() for a piece and
         send a 'request' for it. Do nothing if it returns None."""
-        raise NotImplementedError  # TODO(team)
+
+        if self.choked_by_peer:
+            return  #we are choked, cannot request
+        
+        index = self.state.pick_request(self.remote_id)
+        
+        if index is not None:
+            self.send(encode_request(index))
 
     # ------------------------------------------------------------- receiving
 
@@ -74,32 +118,119 @@ class Connection(threading.Thread):
         """Loop: read_message(), then handle(). Stop on ConnectionError or
         OSError. Afterwards (in a finally block): state.release_request() and
         process.on_connection_closed(self)."""
-        raise NotImplementedError  # TODO(team)
+
+        try:
+            while True:
+                msg_type, payload = read_message(self.sock)
+                self.handle(msg_type, payload)
+        except (ConnectionError, OSError, ValueError, IndexError):
+            pass  #socket closed or error, exit loop
+        
+        finally:
+            self.state.release_request(self.remote_id)
+            self.process.on_connection_closed(self)
 
     def handle(self, msg_type: int, payload: bytes) -> None:
         """Dispatch to the on_* method for msg_type. Ignore unknown types."""
-        raise NotImplementedError  # TODO(team)
+
+        handlers = {
+            CHOKE: self.on_choke,
+            UNCHOKE: self.on_unchoke,
+            INTERESTED: self.on_interested,
+            NOT_INTERESTED: self.on_not_interested,
+            HAVE: self.on_have,
+            BITFIELD: self.on_bitfield,
+            REQUEST: self.on_request,
+            PIECE: self.on_piece
+        }
+
+        handler = handlers.get(msg_type)
+        
+        if handler:
+            handler(payload)
+        else:
+            pass  #unknown message type
 
     def on_choke(self, payload: bytes) -> None:
-        raise NotImplementedError  # TODO(team)
+
+        self.choked_by_peer = True
+        self.state.release_request(self.remote_id)
+        self.process.logger.choked_by(self.remote_id)
 
     def on_unchoke(self, payload: bytes) -> None:
-        raise NotImplementedError  # TODO(team)
+
+        self.choked_by_peer = False
+        self.process.logger.unchoked_by(self.remote_id)
+        self.request_next()
 
     def on_interested(self, payload: bytes) -> None:
-        raise NotImplementedError  # TODO(team)
+
+        self.state.set_neighbor_interested(self.remote_id, True)
+        self.process.logger.received_interested(self.remote_id)
 
     def on_not_interested(self, payload: bytes) -> None:
-        raise NotImplementedError  # TODO(team)
+
+        self.state.set_neighbor_interested(self.remote_id, False)
+        self.process.logger.received_not_interested(self.remote_id)
 
     def on_have(self, payload: bytes) -> None:
-        raise NotImplementedError  # TODO(team)
+
+        index = decode_index(payload)
+        self.state.neighbor_got_piece(self.remote_id, index)
+        self.update_interest()
+        self.process.logger.received_have(self.remote_id, index)
+
+        if not self.choked_by_peer:
+            self.request_next()
+
+        self.process.check_termination()
 
     def on_bitfield(self, payload: bytes) -> None:
-        raise NotImplementedError  # TODO(team)
+
+        bits = from_bytes(payload, self.process.config.num_pieces)
+        self.state.set_neighbor_bitfield(self.remote_id, bits)
+        self.update_interest()
+        self.process.check_termination()
 
     def on_request(self, payload: bytes) -> None:
-        raise NotImplementedError  # TODO(team)
+
+        if self.choking_peer:
+            return  #we are choking them, ignore the request
+
+        index = decode_index(payload)
+
+        if not self.state.has_piece(index):
+            return  #we don't have the piece, ignore the request
+
+        data = self.process.storage.read_piece(index)
+        self.send(encode_piece(index, data))
 
     def on_piece(self, payload: bytes) -> None:
-        raise NotImplementedError  # TODO(team)
+        
+        index, data = decode_piece(payload)
+
+        #save piece to storage and update state
+        self.process.storage.write_piece(index, data)
+
+        #record that we completed a piece and log it
+        count = self.state.complete_piece(self.remote_id, index)
+
+        #log that we downloaded a piece from this neighbor
+        self.process.logger.downloaded_piece(index, self.remote_id, count)
+
+        if count == self.process.config.num_pieces:
+            with self.process.logger.lock:
+                if not getattr(self.process, "completed_logged", False):
+                    self.process.logger.completed_file()
+                    self.process.completed_logged = True
+
+        #tell neighbors we have this piece, update interest, and request next if unchoked
+        self.process.broadcast_have(index)
+        self.process.reevaluate_interest()
+
+        #ask for the next piece if we are still unchoked
+        if not self.choked_by_peer:
+            self.request_next()
+
+        #check if the download is complete
+        self.process.check_termination()
