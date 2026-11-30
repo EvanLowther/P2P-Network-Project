@@ -167,6 +167,7 @@ class Connection(threading.Thread):
         self.choked_by_peer = True #don't want pieces from this neighbor
         self.state.release_request(self.remote_id)
         self.process.logger.choked_by(self.remote_id) #log the choke from the neighbor
+        self.process.request_from_unchoked() #ask neihnors for unchoked piece
 
     def on_unchoke(self, payload: bytes) -> None:
 

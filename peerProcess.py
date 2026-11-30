@@ -24,14 +24,18 @@ import socket
 import sys
 import threading
 import time
+import random
+import traceback
 
 from bitfield import to_bytes
 from config import load_common, load_peers
 from connection import Connection
 from logger import PeerLogger
-from messages import BITFIELD, UNCHOKE, build_handshake, encode, encode_have, read_handshake
+from messages import BITFIELD, CHOKE, UNCHOKE, build_handshake, encode, encode_have, read_handshake
 from peer_state import PeerState
+from scheduler import select_optimistic, select_preferred
 from storage import PieceStorage
+
 
 
 class PeerProcess:
@@ -73,6 +77,10 @@ class PeerProcess:
         self.closed = False
         self.complete_lock = threading.Lock()
         self.completed_logged = False
+        self.rng = random.Random()
+        self.choke_lock = threading.Lock()
+        self.preferred_ids = set()
+        self.optimistic_id = None
 
     def run(self) -> None:
         # Listen first so later peers can connect to us.
@@ -83,6 +91,7 @@ class PeerProcess:
 
             if self.listener_error is not None:
                 raise self.listener_error
+            self.start_timers()
 
             # Connect to every peer that comes before us in PeerInfo.cfg.
             self.dial_earlier_peers()
@@ -197,7 +206,14 @@ class PeerProcess:
             self.connections[remote_id] = conn
 
         conn.start()
-        self.update_choking()
+
+    def request_from_unchoked(self) -> None:
+        if self.done.is_set():
+            return
+        with self.conn_lock:
+            connections = list(self.connections.values())
+        for conn in connections:
+            conn.request_next()
 
     def on_connection_closed(self, conn: Connection) -> None:
         # Only remove the connection if it is still the current one.
@@ -205,20 +221,70 @@ class PeerProcess:
             if self.connections.get(conn.remote_id) is conn:
                 del self.connections[conn.remote_id]
         self.state.release_request(conn.remote_id)
+        self.request_from_unchoked()
 
-    # Basic protocol functions for the midpoint.
-    # The full choking and unchoking logic will be added later.
+    def start_timers(self) -> None:
+        for target in (self.preferred_loop, self.optimistic_loop):
+            threading.Thread(target=target, daemon=True).start()
+    
+    def preferred_loop(self) -> None:
+        while not self.done.wait(self.config.unchoke_interval):
+            try:
+                self.update_preferred()
+            except Exception:
+                traceback.print_exc()
+    
+    def optimistic_loop(self) -> None:
+        while not self.done.wait(self.config.optimistic_interval):
+            try:
+                self.update_optimistic()
+            except Exception:
+                traceback.print_exc()
+    
+    def set_choked(self, conn: Connection, choke: bool) -> None:
+        if choke and not conn.choking_peer:
+            conn.choking_peer = True
+            conn.send(encode(CHOKE))
+        elif not choke and conn.choking_peer:
+            conn.choking_peer = False
+            conn.send(encode(UNCHOKE))
 
-    def update_choking(self) -> None:
-        # For now, allow every connected neighbor to request pieces.
-        # Later, the scheduler will decide who gets unchoked.
-        with self.conn_lock:
-            connections = list(self.connections.values())
+    def update_preferred(self) -> None:
+        with self.choke_lock:
+            rates = self.state.take_rates()
+            with self.conn_lock:
+                connections = dict(self.connections)
+            
+            interested = [nid for nid in self.state.interested_neighbors() if nid in connections]
+            preferred = select_preferred(interested, rates, self.config.num_preferred, self.state.am_complete(), self.rng)
 
-        for conn in connections:
-            if getattr(conn, "choking_peer", True):
-                conn.send(encode(UNCHOKE))
-                conn.choking_peer = False
+            if preferred and set(preferred) != self.preferred_ids:
+                self.logger.preferred_neighbors(preferred)
+            self.preferred_ids = set(preferred)
+
+            keep_unchoked = set(preferred)
+            if self.optimistic_id is not None:
+                keep_unchoked.add(self.optimistic_id)
+            for nid, conn in connections.items():
+                self.set_choked(conn, nid not in keep_unchoked)
+
+    def update_optimistic(self) -> None:
+        with self.choke_lock:
+            with self.conn_lock:
+                connections = dict(self.connections)
+            interested = set(self.state.interested_neighbors())
+            candidates = [nid for nid, conn in connections.items() if conn.choking_peer and nid in interested]
+            choice = select_optimistic(candidates, self.rng)
+            if choice is None:
+                return
+
+            old = self.optimistic_id
+            self.optimistic_id = choice
+            self.set_choked(connections[choice], False)
+            self.logger.optimistic_neighbor(choice)
+
+            if(old is not None and old != choice and old not in self.preferred_ids and old in connections):
+                self.set_choked(connections[old], True)
 
     def broadcast_have(self, index: int) -> None:
         # Tell all connected peers that we now have this piece.
@@ -260,6 +326,13 @@ class PeerProcess:
             connections = list(self.connections.values())
 
         for conn in connections:
+            try:
+                conn.sock.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+        if connections:
+            time.sleep(1)
+        for conn in connections:
             conn.close()
 
         # Give the connection threads time to finish.
@@ -270,7 +343,7 @@ class PeerProcess:
         # Close the file and log after the connections stop.
         self.storage.close()
         self.logger.close()
-    #------------------------------------------------------------------------------
+
 def main(argv: list[str]) -> int:
     # Check that the user entered a peer ID.
     if len(argv) != 2:
