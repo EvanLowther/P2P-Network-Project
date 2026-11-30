@@ -31,13 +31,14 @@ Handler behavior (log with the matching PeerLogger method in every case):
 """
 
 import threading
+import traceback
 
 from peer_state import PeerState
 from bitfield import from_bytes
 from messages import (
     CHOKE, UNCHOKE, INTERESTED, NOT_INTERESTED, HAVE, BITFIELD, REQUEST, PIECE, encode, encode_have, encode_request, encode_piece, decode_index, decode_piece, read_message
 )
-
+_download_log_lock = threading.Lock()
 
 class Connection(threading.Thread):
     def __init__(self, sock, remote_id: int, process):
@@ -133,6 +134,8 @@ class Connection(threading.Thread):
                 self.handle(msg_type, payload)
         except (ConnectionError, OSError, ValueError, IndexError):
             pass  #socket closed or error, exit loop
+        except Exception:
+            traceback.print_exc() #Ensures bugs in code are printed
         
         finally: #release pieces for this neighbor so another neighbor can have it
             self.state.release_request(self.remote_id)
@@ -227,18 +230,15 @@ class Connection(threading.Thread):
         self.process.storage.write_piece(index, data)
         self.state.record_download(self.remote_id, len(data))
 
-        #record that we completed a piece and log it
-        count = self.state.complete_piece(self.remote_id, index)
+        with _download_log_lock:
+            count = self.state.complete_piece(self.remote_id, index)
+            self.process.logger.downloaded_piece(index, self.remote_id, count)
 
-        #log that we downloaded a piece from this neighbor
-        self.process.logger.downloaded_piece(index, self.remote_id, count)
-
-        #log completion once if we have the whole file
-        if count == self.process.config.num_pieces:
-            with self.process.complete_lock: #use shared connection lock to avoid possible multiple connections
-                if not self.process.completed_logged: #shre flags across connections
-                    self.process.logger.completed_file()
-                    self.process.completed_logged = True
+            if count == self.process.config.num_pieces:
+                with self.process.complete_lock:
+                    if not self.process.completed_logged:
+                        self.process.logger.completed_file()
+                        self.process.completed_logged = True
 
         #tell neighbors we have this piece, update interest, and request next piece if unchoked
         self.process.broadcast_have(index)
