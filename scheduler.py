@@ -14,17 +14,20 @@ import random
 
 
 def select_preferred(interested: list[int], rates: dict[int, float], k: int,
-                     have_complete_file: bool, rng: random.Random) -> list[int]:
-    """Return up to k neighbor IDs from `interested`.
+    have_complete_file: bool, rng: random.Random) -> list[int]:
+  candidates = list(interested) #copy so we dont change callers list
+  rng.shuffle(candidates) #randomize the preferred neghibors 
 
-    If have_complete_file: pick k at random. Otherwise: highest rates first,
-    with ties broken randomly (e.g. shuffle with rng, then stable-sort by rate
-    descending).
-    """
-    raise NotImplementedError  # TODO(team, second half)
-
+  if not have_complete_file:
+    #Highest download rate first
+    candidates.sort(key = lambda nid: rates.get(nid, 0), reverse = True)
+  return candidates[:k]
 
 def select_optimistic(choked_and_interested: list[int],
-                      rng: random.Random) -> int | None:
-    """Return one random ID from the candidates, or None if there are none."""
-    raise NotImplementedError  # TODO(team, second half)
+        rng: random.Random) -> int | None:
+    #if there is nothing to unchoke then we return None
+    if not choked_and_interested:
+      return None
+    #pick cadidate at random, euqal chance of being choosen 
+    return rng.choice(choked_and_interested)
+
