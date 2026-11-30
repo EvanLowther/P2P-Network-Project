@@ -40,6 +40,7 @@ class PeerState:
 
         # Remember which neighbors want pieces from us.
         self.neighbor_interest = {}
+        self.downloaded = {}
 
     # ------------------------------------------------------------ our pieces
 
@@ -155,7 +156,15 @@ class PeerState:
             if index is not None:
                 self.requested.discard(index)
             return index
-
+    def record_download(self, nid: int, nbytes: int) -> None:
+        with self.lock:
+            self.downloaded[nid] = self.downloaded.get(nid, 0) + nbytes
+    
+    def take_rates(self) -> dict[int, float]:
+        with self.lock:
+            rates = {nid: float(n) for nid, n in self.downloaded.items()}
+            self.downloaded = {}
+            return rates
     # ------------------------------------------------------------- interest
 
     def set_neighbor_interested(self, nid: int, interested: bool) -> None:

@@ -225,6 +225,7 @@ class Connection(threading.Thread):
 
         #save piece to storage and update state
         self.process.storage.write_piece(index, data)
+        self.state.record_download(self.remote_id, len(data))
 
         #record that we completed a piece and log it
         count = self.state.complete_piece(self.remote_id, index)
@@ -234,8 +235,8 @@ class Connection(threading.Thread):
 
         #log completion once if we have the whole file
         if count == self.process.config.num_pieces:
-            with self.process.logger.lock: #use shared connection lock to avoid possible multiple connections
-                if not getattr(self.process, "completed_logged", False): #shre flags across connections
+            with self.process.complete_lock: #use shared connection lock to avoid possible multiple connections
+                if not self.process.completed_logged: #shre flags across connections
                     self.process.logger.completed_file()
                     self.process.completed_logged = True
 
