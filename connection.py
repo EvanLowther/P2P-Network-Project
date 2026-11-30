@@ -96,7 +96,7 @@ class Connection(threading.Thread):
         """Send 'interested' or 'not interested' if our interest changed."""
 
         #checks if the neighbor has needed pieces
-        interested = self.state.is_interested(self.remote_id)
+        interested = self.state.is_interesting(self.remote_id)
         if interested != self.sent_interested: #only send if the interest status changed
             if interested: #tells neighbors we want pieces they have
                 self.send(encode(INTERESTED))
