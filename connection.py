@@ -45,23 +45,26 @@ class Connection(threading.Thread):
         storage, logger, config, broadcast_have(), reevaluate_interest(),
         check_termination() and on_connection_closed().
         """
+        #all connections get their own thread so peers can communicate w/ more than one neighbor at once
         super().__init__(daemon=True, name=f"conn-{remote_id}")
         self.sock = sock
         self.remote_id = remote_id
         self.process = process
 
+        #multiple threads could send messages on the same socket
         #implement a lock to prevent multiple threads from sending at the same time
         self.send_lock = threading.Lock()
         
-        #start choked by the neighbor, no interest has been sent yet
+        #start choked by the neighbor, "None" means no interest has been sent yet
         self.choked_by_peer = True
-        self.sent_interested = None
+        self.sent_interested = None 
 
         #choke the neighbor
         self.choking_peer = True
 
     @property
     def state(self) -> PeerState:
+        #every connection in this peer shares the same PeerState
         return self.process.state
 
     # ------------------------------------------------------------- sending
@@ -70,21 +73,21 @@ class Connection(threading.Thread):
         """sendall(data) under the send lock. Swallow OSError if the socket
         is already closed (the receive loop will notice and clean up)."""
 
-        try:
+        try: #only one thread sent at a time
             with self.send_lock:
                 self.sock.sendall(data)
         except OSError:
-            pass  #socket already closed, receive loop will clean up
+            pass  #socket already closed, receive loop will detect it and clean up
 
     def close(self) -> None:
         """Close the socket (unblocks the receive loop)."""
 
         try:
-            self.sock.shutdown(2)  #SHUT_RDWR
+            self.sock.shutdown(2)  #helps stop a thread that may be waiting
         except OSError:
             pass  #socket already closed
 
-        try:
+        try: #close the socket itself
             self.sock.close()
         except OSError:
             pass  #socket already closed
@@ -92,12 +95,15 @@ class Connection(threading.Thread):
     def update_interest(self) -> None:
         """Send 'interested' or 'not interested' if our interest changed."""
 
+        #checks if the neighbor has needed pieces
         interested = self.state.is_interested(self.remote_id)
-        if interested != self.sent_interested:
-            if interested:
+        if interested != self.sent_interested: #only send if the interest status changed
+            if interested: #tells neighbors we want pieces they have
                 self.send(encode(INTERESTED))
             else:
                 self.send(encode(NOT_INTERESTED))
+            
+            #remebers the status we sent so we don't have to send it again if we don't need to
             self.sent_interested = interested
 
     def request_next(self) -> None:
@@ -105,11 +111,13 @@ class Connection(threading.Thread):
         send a 'request' for it. Do nothing if it returns None."""
 
         if self.choked_by_peer:
-            return  #we are choked, cannot request
-        
+            return  #we are choked, so cannot request pieces from that neighbor
+
+        #if a neighbor has a piece we need, and ask
+        #reserve the piece so another neighbor doesn't get the same request
         index = self.state.pick_request(self.remote_id)
         
-        if index is not None:
+        if index is not None: #send request if the piece is available
             self.send(encode_request(index))
 
     # ------------------------------------------------------------- receiving
@@ -119,21 +127,21 @@ class Connection(threading.Thread):
         OSError. Afterwards (in a finally block): state.release_request() and
         process.on_connection_closed(self)."""
 
-        try:
+        try: #if the connection is active, listen for messages
             while True:
                 msg_type, payload = read_message(self.sock)
                 self.handle(msg_type, payload)
         except (ConnectionError, OSError, ValueError, IndexError):
             pass  #socket closed or error, exit loop
         
-        finally:
+        finally: #release pieces for this neighbor so another neighbor can have it
             self.state.release_request(self.remote_id)
             self.process.on_connection_closed(self)
 
     def handle(self, msg_type: int, payload: bytes) -> None:
         """Dispatch to the on_* method for msg_type. Ignore unknown types."""
 
-        handlers = {
+        handlers = { #each function is mapped to the protocol message type
             CHOKE: self.on_choke,
             UNCHOKE: self.on_unchoke,
             INTERESTED: self.on_interested,
@@ -144,7 +152,7 @@ class Connection(threading.Thread):
             PIECE: self.on_piece
         }
 
-        handler = handlers.get(msg_type)
+        handler = handlers.get(msg_type) #finds the handler for the message we received
         
         if handler:
             handler(payload)
@@ -153,40 +161,45 @@ class Connection(threading.Thread):
 
     def on_choke(self, payload: bytes) -> None:
 
-        self.choked_by_peer = True
+        self.choked_by_peer = True #don't want pieces from this neighbor
         self.state.release_request(self.remote_id)
-        self.process.logger.choked_by(self.remote_id)
+        self.process.logger.choked_by(self.remote_id) #log the choke from the neighbor
 
     def on_unchoke(self, payload: bytes) -> None:
 
-        self.choked_by_peer = False
+        self.choked_by_peer = False #request pieces from this neighbor
         self.process.logger.unchoked_by(self.remote_id)
         self.request_next()
 
     def on_interested(self, payload: bytes) -> None:
 
+        #does the neighbor want our piece? update records and log the interest message
         self.state.set_neighbor_interested(self.remote_id, True)
         self.process.logger.received_interested(self.remote_id)
 
     def on_not_interested(self, payload: bytes) -> None:
 
+        #record the neighbor doesn't want pieces, log the not interested message
         self.state.set_neighbor_interested(self.remote_id, False)
         self.process.logger.received_not_interested(self.remote_id)
 
     def on_have(self, payload: bytes) -> None:
 
         index = decode_index(payload)
+
+        #update the bitfield to show the new piece the neighbor has
         self.state.neighbor_got_piece(self.remote_id, index)
         self.update_interest()
         self.process.logger.received_have(self.remote_id, index)
 
         if not self.choked_by_peer:
-            self.request_next()
+            self.request_next() #request piece if we are unchoked
 
         self.process.check_termination()
 
     def on_bitfield(self, payload: bytes) -> None:
 
+        #convert bytes to bitfield, update neighbors bitfield and interest
         bits = from_bytes(payload, self.process.config.num_pieces)
         self.state.set_neighbor_bitfield(self.remote_id, bits)
         self.update_interest()
@@ -195,13 +208,14 @@ class Connection(threading.Thread):
     def on_request(self, payload: bytes) -> None:
 
         if self.choking_peer:
-            return  #we are choking them, ignore the request
+            return  #we are choking neighbor, ignore the piece request
 
         index = decode_index(payload)
 
         if not self.state.has_piece(index):
             return  #we don't have the piece, ignore the request
 
+        #read requested piece, send to neighbor
         data = self.process.storage.read_piece(index)
         self.send(encode_piece(index, data))
 
@@ -218,13 +232,14 @@ class Connection(threading.Thread):
         #log that we downloaded a piece from this neighbor
         self.process.logger.downloaded_piece(index, self.remote_id, count)
 
+        #log completion once if we have the whole file
         if count == self.process.config.num_pieces:
-            with self.process.logger.lock:
-                if not getattr(self.process, "completed_logged", False):
+            with self.process.logger.lock: #use shared connection lock to avoid possible multiple connections
+                if not getattr(self.process, "completed_logged", False): #shre flags across connections
                     self.process.logger.completed_file()
                     self.process.completed_logged = True
 
-        #tell neighbors we have this piece, update interest, and request next if unchoked
+        #tell neighbors we have this piece, update interest, and request next piece if unchoked
         self.process.broadcast_have(index)
         self.process.reevaluate_interest()
 
