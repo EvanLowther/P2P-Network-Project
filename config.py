@@ -56,7 +56,7 @@ def load_common(path: str = "Common.cfg") -> CommonConfig:
             if not parts:
                 continue
             if len(parts) != 2:
-                raise ValueError(f"Common.cfg bad line error: {line.strip()}!r")
+                raise ValueError(f"Common.cfg bad line error: {line.strip()!r}")
             key, value = parts
             values[key] = value
     required = [
@@ -94,7 +94,7 @@ def load_peers(path: str = "PeerInfo.cfg") -> list[PeerInfo]:
             if not parts:
                 continue
             if len(parts) != 4:
-                raise ValueError(f"PeerInfo.cfg has bad line: {line.strip()}!r")
+                raise ValueError(f"PeerInfo.cfg has bad line: {line.strip()!r}")
 
             peer_id, host, port, has_file = parts
             
