@@ -40,7 +40,8 @@ def receive(msg, pid, host, send, no_open):
                  f"  Receiving {msg['label']} · {size_text(msg['size'])}",
                  f"  {bar_text(pieces, total)}   {pieces}/{total} pieces   {100 * pieces // total}%\n"]
         if sources:
-            lines.append("  Pieces from peer   " + "   ".join(f"{k}: {v}" for k, v in sorted(sources.items())))
+            lines.append("  Pieces from each peer:")
+            lines += [f"      peer {k}: {v} pieces" for k, v in sorted(sources.items())]
         return Group(*lines, note)
 
     def report(state, pieces, sources):
@@ -49,7 +50,7 @@ def receive(msg, pid, host, send, no_open):
         except OSError:
             pass
 
-    with Live(console=console, refresh_per_second=4) as live:
+    with Live(console=console, refresh_per_second=4, vertical_overflow="visible") as live:
         while proc.poll() is None:
             pieces, sources, _ = read_log(run_dir, pid)
             report("running", pieces, sources)

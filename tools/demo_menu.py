@@ -26,9 +26,9 @@ name_text = lambda name: re.sub(r"^\d+[_-]", "", name)  # hide an ordering prefi
 time_text = lambda s: f"{int(s) // 60} min {int(s) % 60} sec"
 
 
-def bar_text(pieces, total):
-    full = 24 * pieces // total
-    return f"[green]{'█' * full}[/green][dim]{'░' * (24 - full)}[/dim]"
+def bar_text(pieces, total, width=24):
+    full = width * pieces // total
+    return f"[green]{'█' * full}[/green][dim]{'░' * (width - full)}[/dim]"
 
 
 def read_log(run_dir, pid):
@@ -138,7 +138,7 @@ def table(ids, total, run_dir, procs, remote):
         t.add_column(col)
     t.add_column("PIECES", justify="right")
     t.add_column("PIECES FROM PEER")
-    done = 0
+    rows, done = [], 0
     for i, pid in enumerate(ids):
         if pid in remote:
             state, pieces, sources = remote[pid]["state"], remote[pid]["pieces"], remote[pid]["sources"]
@@ -148,9 +148,13 @@ def table(ids, total, run_dir, procs, remote):
             state = ("done" if code == 0 else "crashed") if code is not None else "running" if seen else "waiting"
         if i == 0 or state == "done":  # the seed, or a peer that finished, has every piece
             pieces = total
-        t.add_row(str(pid), "seed" if i == 0 else "leech", STATUS[state], bar_text(pieces, total), f"{pieces}/{total}",
-                  "—" if i == 0 else "   ".join(f"{k}: {v}" for k, v in sorted(sources.items())))
+        rows.append((str(pid), "seed" if i == 0 else "leech", STATUS[state], pieces, f"{pieces}/{total}",
+                     "—" if i == 0 else "   ".join(f"{k}: {v}" for k, v in sorted(sources.items()))))
         done += pieces
+    # On a narrow window, shrink the bar so the list of senders is never cut off.
+    bar = max(6, min(24, console.width - max(16, *(len(r[5]) for r in rows)) - 44))
+    for r in rows:
+        t.add_row(r[0], r[1], r[2], bar_text(r[3], total, bar), r[4], r[5])
     return t, 100 * done // (len(ids) * total)
 
 
@@ -181,7 +185,7 @@ def run(source, ids, hosts, lobby=None):
         return Group(Panel(head, box=box.DOUBLE, width=72), t, f"  Overall {pct}%")
 
     try:
-        with Live(console=console, refresh_per_second=4) as live:
+        with Live(console=console, refresh_per_second=4, vertical_overflow="visible") as live:
             while time.monotonic() - start < 300:
                 if len(procs) < len(mine) and time.monotonic() - start >= 0.5 * len(procs):  # stagger launches
                     pid = mine[len(procs)]
