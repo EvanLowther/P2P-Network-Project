@@ -94,7 +94,7 @@ def load_peers(path: str = "PeerInfo.cfg") -> list[PeerInfo]:
             if not parts:
                 continue
             if len(parts) != 4:
-                raise ValueError(f"PeerInfo.cfg has bad line: {line.strip()!r}")
+                raise ValueError(f"PeerInfo.cfg has bad line: {line.strip()}!r")
 
             peer_id, host, port, has_file = parts
             
@@ -104,4 +104,4 @@ def load_peers(path: str = "PeerInfo.cfg") -> list[PeerInfo]:
                 port = int(port),
                 has_file = (has_file == "1")
             ))
-    return peers 
+    return peers
