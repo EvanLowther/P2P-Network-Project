@@ -72,7 +72,7 @@ class PeerProcess:
         self.shutdown_lock = threading.Lock()
         self.closed = False
         self.complete_lock = threading.Lock()
-        self.complete_logged = False
+        self.completed_logged = False
 
     def run(self) -> None:
         # Listen first so later peers can connect to us.

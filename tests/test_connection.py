@@ -14,7 +14,8 @@ from messages import (
 
 def create_connection(num_pieces=3):
     process = Mock()
-    process.logger.lock = threading.Lock()
+    process.complete_lock = threading.Lock()
+    process.completed_logged = False
     process.state = PeerState(num_pieces, False)
     process.state.add_neighbor(1002)
     process.state.set_neighbor_bitfield(1002, [True] * num_pieces)
