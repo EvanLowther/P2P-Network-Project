@@ -52,7 +52,12 @@ def load_common(path: str = "Common.cfg") -> CommonConfig:
     values = {}
     with open(path, "r") as file:
         for line in file:
-            key, value = line.split()
+            parts = line.split()
+            if not parts:
+                continue
+            if len(parts) != 2:
+                raise ValueError(f"Common.cfg bad line error: {line.strip()}!r")
+            key, value = parts
             values[key] = value
     required = [
         "NumberOfPreferredNeighbors",
@@ -88,6 +93,8 @@ def load_peers(path: str = "PeerInfo.cfg") -> list[PeerInfo]:
             #Ensure that all 4 pieces data in the file is actually in it
             if not parts:
                 continue
+            if len(parts) != 4:
+                raise ValueError(f"PeerInfo.cfg has bad line: {line.strip()!r}")
 
             peer_id, host, port, has_file = parts
             
