@@ -24,7 +24,7 @@ from setup_peers import SHA_FILE, parse_common, parse_peers, sha256_file
 EVENTS = {
     "made_connection": r"Peer (\d+) makes a connection to Peer (\d+)\.",
     "connected_from": r"Peer (\d+) is connected from Peer (\d+)\.",
-    "preferred": r"Peer (\d+) has the preferred neighbors (\d+(?:,\d+)*)\.",
+    "preferred": r"Peer (\d+) has the preferred neighbors ((?:\d+(?:,\d+)*)?)\.",
     "optimistic": r"Peer (\d+) has the optimistically unchoked neighbor (\d+)\.",
     "unchoked_by": r"Peer (\d+) is unchoked by (\d+)\.",
     "choked_by": r"Peer (\d+) is choked by (\d+)\.",
@@ -77,7 +77,7 @@ def check_peer_log(path, pid, position, peers, num_pieces, k, is_seed):
         elif name == "connected_from":
             accepted.add(int(match.group(2)))
         elif name == "preferred":
-            ids = match.group(2).split(",")
+            ids = match.group(2).split(",") if match.group(2) else []
             if len(ids) > k:
                 problems.append(f"{where}: {len(ids)} preferred neighbors > k={k}")
         elif name == "downloaded":

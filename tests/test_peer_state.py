@@ -132,3 +132,66 @@ def test_not_complete_while_we_are_missing_pieces():
     s.add_neighbor(1001)
     s.set_neighbor_bitfield(1001, [True] * N)
     assert not s.everyone_complete([1001])
+
+def test_late_piece_does_not_clear_new_pending_request():
+    s = leecher()
+    s.add_neighbor(1002)
+
+    s.set_neighbor_bitfield(
+        1002, [True] + [False] * (N - 1)
+    )
+
+    assert s.pick_request(1002) == 0
+    s.release_request(1002)
+
+    s.set_neighbor_bitfield(
+        1002, [False, True] + [False] * (N - 2)
+    )
+
+    assert s.pick_request(1002) == 1
+
+    s.complete_piece(1002, 0)
+
+    assert s.pending == {1002: 1}
+    assert s.requested == {1}
+
+
+def test_late_piece_does_not_clear_other_neighbors_reservation():
+    s = leecher()
+
+    for nid in (1002, 1003):
+        s.add_neighbor(nid)
+        s.set_neighbor_bitfield(
+            nid, [True] + [False] * (N - 1)
+        )
+
+    assert s.pick_request(1002) == 0
+
+    s.release_request(1002)
+
+    assert s.pick_request(1003) == 0
+
+    s.complete_piece(1002, 0)
+
+    assert s.pending == {1003: 0}
+    assert s.requested == {0}
+
+    assert s.complete_piece(1003, 0) == 1
+
+    assert not s.pending
+    assert not s.requested
+
+
+def test_download_rates_reset_each_interval():
+    s = leecher()
+
+    s.record_download(1002, 10)
+    s.record_download(1002, 20)
+    s.record_download(1003, 5)
+
+    assert s.take_rates() == {
+        1002: 30.0,
+        1003: 5.0
+    }
+
+    assert s.take_rates() == {}

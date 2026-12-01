@@ -75,7 +75,11 @@ class PeerProcess:
         self.listener_error = None
         self.shutdown_lock = threading.Lock()
         self.closed = False
-        self.complete_lock = threading.Lock()
+        self.download_lock = threading.Lock()
+        self.timer_threads = []
+        self.handshake_threads = []
+        self.handshake_sockets = set()
+        self.connection_threads = []
         self.completed_logged = False
         self.rng = random.Random()
         self.choke_lock = threading.Lock()
@@ -99,6 +103,8 @@ class PeerProcess:
 
             # Wait until every peer has finished downloading.
             self.done.wait()
+            if self.listener_error is not None:
+                raise self.listener_error
         finally:
             self.shutdown()
 
@@ -108,54 +114,79 @@ class PeerProcess:
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
                 server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+
                 server.bind(("", self.me.port))
                 server.listen()
                 server.settimeout(0.5)
+
                 self.server_socket = server
                 self.listener_ready.set()
 
                 while not self.done.is_set():
                     try:
                         client, _address = server.accept()
+
                     except socket.timeout:
                         continue
-                    except OSError:
-                        break
 
-                    # Handle each incoming handshake in its own thread.
-                    threading.Thread(
-                        target=self.handle_incoming, args=(client,), daemon=True
-                    ).start()
+                    except OSError:
+                        if self.done.is_set():
+                            break
+                        raise
+
+                    with self.conn_lock:
+                        if self.done.is_set():
+                            client.close()
+                            break
+
+                        self.handshake_sockets.add(client)
+
+                        worker = threading.Thread(
+                            target=self.handle_incoming,
+                            args=(client,),
+                            daemon=True
+                        )
+
+                        self.handshake_threads.append(worker)
+                        worker.start()
+
         except OSError as error:
             if not self.done.is_set():
                 self.listener_error = error
                 self.done.set()
+
         finally:
             self.listener_ready.set()
 
     def handle_incoming(self, sock) -> None:
         connected = False
+
         try:
             sock.settimeout(10)
             sock.sendall(build_handshake(self.my_id))
+
             remote_id = read_handshake(sock)
 
-            # Only peers listed below us are allowed to connect to us.
-            allowed_ids = [peer.peer_id for peer in self.later]
+            allowed_ids = [
+                peer.peer_id for peer in self.later
+            ]
+
             if remote_id not in allowed_ids:
                 return
 
-            with self.conn_lock:
-                if remote_id in self.connections:
-                    return
-
             sock.settimeout(None)
-            self.start_connection(sock, remote_id)
-            connected = True
-            self.logger.connected_from(remote_id)
+
+            connected = self.start_connection(
+                sock, remote_id, incoming=True
+            )
+
         except (OSError, ValueError, ConnectionError):
             pass
+
         finally:
+            with self.conn_lock:
+                self.handshake_sockets.discard(sock)
+
             if not connected:
                 sock.close()
 
@@ -183,9 +214,7 @@ class PeerProcess:
                         raise ValueError(f"Expected peer {peer.peer_id}, got {remote_id}")
 
                     sock.settimeout(None)
-                    self.start_connection(sock, remote_id)
-                    connected = True
-                    self.logger.made_connection(remote_id)
+                    connected = self.start_connection(sock, remote_id)
                 finally:
                     if not connected:
                         sock.close()
@@ -195,17 +224,35 @@ class PeerProcess:
                     f"Could not connect to peer {peer.peer_id}: {last_error}"
                 )
 
-    def start_connection(self, sock, remote_id: int) -> None:
-        # Send our bitfield before any other normal messages on this socket.
+    def start_connection(
+        self, sock, remote_id: int, incoming=False
+    ) -> bool:
+
         with self.conn_lock:
+
+            if self.done.is_set() or remote_id in self.connections:
+                return False
+
             self.state.add_neighbor(remote_id)
             conn = Connection(sock, remote_id, self)
+
             bits = self.state.my_bitfield()
+
             if any(bits):
                 conn.send(encode(BITFIELD, to_bytes(bits)))
-            self.connections[remote_id] = conn
 
-        conn.start()
+            if incoming:
+                self.logger.connected_from(remote_id)
+            else:
+                self.logger.made_connection(remote_id)
+
+            self.connections[remote_id] = conn
+            self.connection_threads.append(conn)
+            self.handshake_sockets.discard(sock)
+
+            conn.start()
+
+            return True
 
     def request_from_unchoked(self) -> None:
         if self.done.is_set():
@@ -216,16 +263,22 @@ class PeerProcess:
             conn.request_next()
 
     def on_connection_closed(self, conn: Connection) -> None:
-        # Only remove the connection if it is still the current one.
         with self.conn_lock:
             if self.connections.get(conn.remote_id) is conn:
                 del self.connections[conn.remote_id]
-        self.state.release_request(conn.remote_id)
+
         self.request_from_unchoked()
 
     def start_timers(self) -> None:
         for target in (self.preferred_loop, self.optimistic_loop):
-            threading.Thread(target=target, daemon=True).start()
+
+            worker = threading.Thread(
+                target=target,
+                daemon=True
+            )
+
+            self.timer_threads.append(worker)
+            worker.start()
     
     def preferred_loop(self) -> None:
         while not self.done.wait(self.config.unchoke_interval):
@@ -242,49 +295,88 @@ class PeerProcess:
                 traceback.print_exc()
     
     def set_choked(self, conn: Connection, choke: bool) -> None:
-        if choke and not conn.choking_peer:
-            conn.choking_peer = True
-            conn.send(encode(CHOKE))
-        elif not choke and conn.choking_peer:
-            conn.choking_peer = False
-            conn.send(encode(UNCHOKE))
+        with conn.upload_lock:
+
+            if choke and not conn.choking_peer:
+                conn.choking_peer = True
+                conn.send(encode(CHOKE))
+
+            elif not choke and conn.choking_peer:
+                conn.choking_peer = False
+                conn.send(encode(UNCHOKE))
 
     def update_preferred(self) -> None:
         with self.choke_lock:
             rates = self.state.take_rates()
+
             with self.conn_lock:
                 connections = dict(self.connections)
-            
-            interested = [nid for nid in self.state.interested_neighbors() if nid in connections]
-            preferred = select_preferred(interested, rates, self.config.num_preferred, self.state.am_complete(), self.rng)
 
-            if preferred and set(preferred) != self.preferred_ids:
+            interested = [
+                nid for nid in self.state.interested_neighbors()
+                if nid in connections
+            ]
+
+            preferred = select_preferred(
+                interested,
+                rates,
+                self.config.num_preferred,
+                self.state.am_complete(),
+                self.rng
+            )
+
+            if set(preferred) != self.preferred_ids:
                 self.logger.preferred_neighbors(preferred)
+
             self.preferred_ids = set(preferred)
 
             keep_unchoked = set(preferred)
+
             if self.optimistic_id is not None:
                 keep_unchoked.add(self.optimistic_id)
+
+            # Choke the old neighbors first.
             for nid, conn in connections.items():
-                self.set_choked(conn, nid not in keep_unchoked)
+                if nid not in keep_unchoked:
+                    self.set_choked(conn, True)
+
+            # Then unchoke the newly selected neighbors.
+            for nid, conn in connections.items():
+                if nid in keep_unchoked:
+                    self.set_choked(conn, False)
 
     def update_optimistic(self) -> None:
         with self.choke_lock:
+
             with self.conn_lock:
                 connections = dict(self.connections)
+
             interested = set(self.state.interested_neighbors())
-            candidates = [nid for nid, conn in connections.items() if conn.choking_peer and nid in interested]
+
+            candidates = [
+                nid for nid, conn in connections.items()
+                if conn.choking_peer and nid in interested
+            ]
+
             choice = select_optimistic(candidates, self.rng)
+
             if choice is None:
                 return
 
             old = self.optimistic_id
+
+            if (
+                old is not None
+                and old != choice
+                and old not in self.preferred_ids
+                and old in connections
+            ):
+                self.set_choked(connections[old], True)
+
             self.optimistic_id = choice
+
             self.set_choked(connections[choice], False)
             self.logger.optimistic_neighbor(choice)
-
-            if(old is not None and old != choice and old not in self.preferred_ids and old in connections):
-                self.set_choked(connections[old], True)
 
     def broadcast_have(self, index: int) -> None:
         # Tell all connected peers that we now have this piece.
@@ -303,44 +395,72 @@ class PeerProcess:
             conn.update_interest()
 
     def check_termination(self) -> None:
-        # Stop the program when we and every other peer have the full file.
-        if self.state.everyone_complete(self.other_ids):
-            self.done.set()
+        with self.download_lock:
+            if self.state.everyone_complete(self.other_ids):
+                self.done.set()
 
     def shutdown(self) -> None:
-        # Make sure shutdown only happens once.
         with self.shutdown_lock:
             if self.closed:
                 return
+
             self.closed = True
 
-        # Tell our threads that the program is stopping.
         self.done.set()
 
-        # Stop accepting new connections.
+        # Stop accepting connections.
         if self.server_socket is not None:
             self.server_socket.close()
 
-        # Make a copy of the connections before closing them.
-        with self.conn_lock:
-            connections = list(self.connections.values())
+        if self.listener_thread is not None:
+            self.listener_thread.join()
 
+        # Get unfinished handshakes and all connection threads.
+        with self.conn_lock:
+            pending = list(self.handshake_sockets)
+            connections = list(self.connection_threads)
+
+        # Close sockets that are still performing handshakes.
+        for sock in pending:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+            sock.close()
+
+        for worker in self.handshake_threads:
+            worker.join()
+
+        # Give the timer threads time to stop.
+        for worker in self.timer_threads:
+            worker.join(timeout=1)
+
+        # Finish sending queued TCP messages.
         for conn in connections:
             try:
                 conn.sock.shutdown(socket.SHUT_WR)
             except OSError:
                 pass
-        if connections:
-            time.sleep(1)
+
+        deadline = time.monotonic() + 2
+
+        for conn in connections:
+            conn.join(
+                timeout=max(0, deadline - time.monotonic())
+            )
+
+        # Close the connections and wait for their threads.
         for conn in connections:
             conn.close()
 
-        # Give the connection threads time to finish.
         for conn in connections:
-            if conn.is_alive() and conn is not threading.current_thread():
-                conn.join(timeout=1)
+            conn.join()
 
-        # Close the file and log after the connections stop.
+        for worker in self.timer_threads:
+            worker.join()
+
+        # Close storage and logging last.
         self.storage.close()
         self.logger.close()
 

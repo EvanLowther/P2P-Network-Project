@@ -64,16 +64,14 @@ class PeerState:
             return self.count == self.num_pieces
 
     def complete_piece(self, nid: int, index: int) -> int:
-        # This runs after a new piece has been downloaded from a neighbor.
         with self.lock:
             if index < 0 or index >= self.num_pieces:
                 raise IndexError("Invalid piece index")
 
-            # The request is finished, so it no longer needs to be reserved.
-            old_request = self.pending.pop(nid, None)
-            if old_request is not None:
-                self.requested.discard(old_request)
-            self.requested.discard(index)
+            # Only clear the request if the received piece matches it.
+            if self.pending.get(nid) == index:
+                del self.pending[nid]
+                self.requested.discard(index)
 
             # Don't count the same piece twice.
             if not self.pieces[index]:
@@ -159,7 +157,7 @@ class PeerState:
     def record_download(self, nid: int, nbytes: int) -> None:
         with self.lock:
             self.downloaded[nid] = self.downloaded.get(nid, 0) + nbytes
-    
+
     def take_rates(self) -> dict[int, float]:
         with self.lock:
             rates = {nid: float(n) for nid, n in self.downloaded.items()}

@@ -32,13 +32,13 @@ Handler behavior (log with the matching PeerLogger method in every case):
 
 import threading
 import traceback
+import socket
 
 from peer_state import PeerState
 from bitfield import from_bytes
 from messages import (
     CHOKE, UNCHOKE, INTERESTED, NOT_INTERESTED, HAVE, BITFIELD, REQUEST, PIECE, encode, encode_have, encode_request, encode_piece, decode_index, decode_piece, read_message
 )
-_download_log_lock = threading.Lock()
 
 class Connection(threading.Thread):
     def __init__(self, sock, remote_id: int, process):
@@ -55,6 +55,9 @@ class Connection(threading.Thread):
         #multiple threads could send messages on the same socket
         #implement a lock to prevent multiple threads from sending at the same time
         self.send_lock = threading.Lock()
+        self.upload_lock = threading.Lock()
+        self.request_lock = threading.Lock()
+        self.interest_lock = threading.Lock()
         
         #start choked by the neighbor, "None" means no interest has been sent yet
         self.choked_by_peer = True
@@ -84,7 +87,7 @@ class Connection(threading.Thread):
         """Close the socket (unblocks the receive loop)."""
 
         try:
-            self.sock.shutdown(2)  #helps stop a thread that may be waiting
+            self.sock.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass  #socket already closed
 
@@ -94,32 +97,26 @@ class Connection(threading.Thread):
             pass  #socket already closed
 
     def update_interest(self) -> None:
-        """Send 'interested' or 'not interested' if our interest changed."""
+        with self.interest_lock:
+            interested = self.state.is_interesting(self.remote_id)
 
-        #checks if the neighbor has needed pieces
-        interested = self.state.is_interesting(self.remote_id)
-        if interested != self.sent_interested: #only send if the interest status changed
-            if interested: #tells neighbors we want pieces they have
-                self.send(encode(INTERESTED))
-            else:
-                self.send(encode(NOT_INTERESTED))
-            
-            #remebers the status we sent so we don't have to send it again if we don't need to
-            self.sent_interested = interested
+            if interested != self.sent_interested:
+                if interested:
+                    self.send(encode(INTERESTED))
+                else:
+                    self.send(encode(NOT_INTERESTED))
+
+                self.sent_interested = interested
 
     def request_next(self) -> None:
-        """If unchoked by the peer, ask state.pick_request() for a piece and
-        send a 'request' for it. Do nothing if it returns None."""
+        with self.request_lock:
+            if self.choked_by_peer:
+                return
 
-        if self.choked_by_peer:
-            return  #we are choked, so cannot request pieces from that neighbor
+            index = self.state.pick_request(self.remote_id)
 
-        #if a neighbor has a piece we need, and ask
-        #reserve the piece so another neighbor doesn't get the same request
-        index = self.state.pick_request(self.remote_id)
-        
-        if index is not None: #send request if the piece is available
-            self.send(encode_request(index))
+            if index is not None:
+                self.send(encode_request(index))
 
     # ------------------------------------------------------------- receiving
 
@@ -137,8 +134,13 @@ class Connection(threading.Thread):
         except Exception:
             traceback.print_exc() #Ensures bugs in code are printed
         
-        finally: #release pieces for this neighbor so another neighbor can have it
-            self.state.release_request(self.remote_id)
+        finally:
+            self.close()
+
+            with self.request_lock:
+                self.choked_by_peer = True
+                self.state.release_request(self.remote_id)
+
             self.process.on_connection_closed(self)
 
     def handle(self, msg_type: int, payload: bytes) -> None:
@@ -163,15 +165,18 @@ class Connection(threading.Thread):
             pass  #unknown message type
 
     def on_choke(self, payload: bytes) -> None:
+        with self.request_lock:
+            self.choked_by_peer = True
+            self.state.release_request(self.remote_id)
 
-        self.choked_by_peer = True #don't want pieces from this neighbor
-        self.state.release_request(self.remote_id)
-        self.process.logger.choked_by(self.remote_id) #log the choke from the neighbor
-        self.process.request_from_unchoked() #ask neihnors for unchoked piece
+        self.process.logger.choked_by(self.remote_id)
+        self.process.request_from_unchoked()
+
 
     def on_unchoke(self, payload: bytes) -> None:
+        with self.request_lock:
+            self.choked_by_peer = False
 
-        self.choked_by_peer = False #request pieces from this neighbor
         self.process.logger.unchoked_by(self.remote_id)
         self.request_next()
 
@@ -202,52 +207,53 @@ class Connection(threading.Thread):
         self.process.check_termination()
 
     def on_bitfield(self, payload: bytes) -> None:
+        bits = from_bytes(
+            payload, self.process.config.num_pieces
+        )
 
-        #convert bytes to bitfield, update neighbors bitfield and interest
-        bits = from_bytes(payload, self.process.config.num_pieces)
         self.state.set_neighbor_bitfield(self.remote_id, bits)
+
         self.update_interest()
+        self.request_next()
         self.process.check_termination()
 
     def on_request(self, payload: bytes) -> None:
+        with self.upload_lock:
+            if self.choking_peer:
+                return
 
-        if self.choking_peer:
-            return  #we are choking neighbor, ignore the piece request
+            index = decode_index(payload)
 
-        index = decode_index(payload)
+            if not self.state.has_piece(index):
+                return
 
-        if not self.state.has_piece(index):
-            return  #we don't have the piece, ignore the request
-
-        #read requested piece, send to neighbor
-        data = self.process.storage.read_piece(index)
-        self.send(encode_piece(index, data))
+            data = self.process.storage.read_piece(index)
+            self.send(encode_piece(index, data))
 
     def on_piece(self, payload: bytes) -> None:
-        
         index, data = decode_piece(payload)
 
-        #save piece to storage and update state
-        self.process.storage.write_piece(index, data)
-        self.state.record_download(self.remote_id, len(data))
+        with self.process.download_lock:
+            if self.state.has_piece(index):
+                self.state.complete_piece(self.remote_id, index)
 
-        with _download_log_lock:
-            count = self.state.complete_piece(self.remote_id, index)
-            self.process.logger.downloaded_piece(index, self.remote_id, count)
+            else:
+                self.process.storage.write_piece(index, data)
+                count = self.state.complete_piece(self.remote_id, index)
 
-            if count == self.process.config.num_pieces:
-                with self.process.complete_lock:
+                self.state.record_download(self.remote_id, len(data))
+
+                self.process.logger.downloaded_piece(
+                    index, self.remote_id, count
+                )
+
+                if count == self.process.config.num_pieces:
                     if not self.process.completed_logged:
                         self.process.logger.completed_file()
                         self.process.completed_logged = True
 
-        #tell neighbors we have this piece, update interest, and request next piece if unchoked
-        self.process.broadcast_have(index)
-        self.process.reevaluate_interest()
+                self.process.broadcast_have(index)
+                self.process.reevaluate_interest()
 
-        #ask for the next piece if we are still unchoked
-        if not self.choked_by_peer:
-            self.request_next()
-
-        #check if the download is complete
+        self.process.request_from_unchoked()
         self.process.check_termination()

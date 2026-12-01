@@ -52,7 +52,8 @@ class PeerLogger:
     # -> Closes the log file
     # -> Returns nothing
     def close(self) -> None:
-        self.log_File.close()
+        with self.thread_lock:
+            self.log_File.close()
 
 
     # ---------------------------------------------------- one method per event
