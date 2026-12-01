@@ -134,108 +134,6 @@ def wait_for_devices(lobby, ip):
     lobby.closed = True
 
 
-# ---------------------------------------------------------------- rubric evidence file
-
-TIMESTAMP = re.compile(r"(\d{1,2}):(\d{2}):(\d{2}(?:\.\d+)?)")
-
-
-def write_rubric_report(run_dir):
-    """Writes rubric_evidence.txt in run_dir: for each rubric item, the log lines that show it.
-    Returns (path, items found, total items)."""
-    common = dict(l.split() for l in open(os.path.join(run_dir, "Common.cfg")) if len(l.split()) == 2)
-    order = [l.split()[0] for l in open(os.path.join(run_dir, "PeerInfo.cfg")) if l.strip()]
-    logs = {pid: open(path).read().splitlines() for pid in order
-            for path in [os.path.join(run_dir, f"log_peer_{pid}.log")] if os.path.exists(path)}
-    k, p, m = common["NumberOfPreferredNeighbors"], common["UnchokingInterval"], common["OptimisticUnchokingInterval"]
-    seed_first, leech_first = order, order[1:] + order[:1]
-
-    def gaps(lines):  # seconds between consecutive log lines
-        t = [int(a) * 3600 + int(b) * 60 + float(c) for x in lines for a, b, c in TIMESTAMP.findall(x)[:1]]
-        return [round(y - x, 1) for x, y in zip(t, t[1:])][:8]
-
-    def connections_ok():
-        bad = [f"{peer} connected to {sorted(made)}, expected {order[:i]}" for i, peer in enumerate(order)
-               if peer in logs for made in [set(re.findall(r"makes a connection to Peer (\d+)", "\n".join(logs[peer])))]
-               if made != set(order[:i])]
-        return "Check: every peer connected to all peers started before it." if not bad else "Check FAILED: " + "; ".join(bad)
-
-    def handshake_first():
-        late = []
-        for peer, log in logs.items():
-            first = {}
-            for line in log:
-                to = re.search(r"\[SEND\].* to (?:Peer )?(\d+)", line)
-                if to and to[1] not in first:
-                    first[to[1]] = line
-            late += [f"{peer}->{o}" for o, line in first.items() if "handshake" not in line.lower()]
-        return ("Check: on every connection the handshake was sent before any other message." if not late
-                else "Check FAILED: handshake was not first for " + ", ".join(late))
-
-    def choke_rounds(pid):
-        rounds = [l for l in logs[pid] if "preferred neighbors" in l]
-        most = max([len(re.findall(r"\b\d{4}\b", l.split("neighbors", 1)[1])) for l in rounds] or [0])
-        return (f"Check: {len(rounds)} rounds, at most {most} neighbors per round (k = {k}), "
-                f"seconds between rounds {gaps(rounds)} (p = {p}).")
-
-    def optimistic_rounds(pid):
-        rounds = [l for l in logs[pid] if "optimistically unchoked neighbor" in l]
-        return f"Check: {len(rounds)} rounds, seconds between rounds {gaps(rounds)} (m = {m})."
-
-    def finished():
-        done = [peer for peer, log in logs.items() if any("complete file" in l for l in log)]
-        crashed = [os.path.basename(f) for f in os.listdir(run_dir)
-                   if f.startswith("stdout_") and "Traceback" in open(os.path.join(run_dir, f)).read()]
-        return (f"Check: peers with the complete file: {', '.join(done)}. "
-                + ("No errors in any peer's output." if not crashed else "ERRORS in " + ", ".join(crashed)))
-
-    items = [  # (rubric, description, logs to search in order, pattern, lines to show, extra check)
-        ("1a", "Reads Common.cfg and PeerInfo.cfg and sets the variables and bitfield", leech_first, r"\[CONFIG\]", 4, None),
-        ("1b", "Each peer makes TCP connections to all peers started before it", order[2:] + order,
-         r"makes a connection to|is connected from", 6, connections_ok),
-        ("2a", "Handshake sent and received before any other message", leech_first, r"handshake", 4, handshake_first),
-        ("2b", "Bitfield messages exchanged", leech_first, r"\[(SEND|RECV)\] bitfield", 4, None),
-        ("2c", "Sends 'interested' / 'not interested' after the bitfield", leech_first, r"\[SEND\] (not )?interested", 3, None),
-        ("2d", f"Sends unchoke/choke to k={k} preferred neighbors every p={p} seconds", seed_first,
-         r"preferred neighbors|\[SEND\] (un)?choke", 10, choke_rounds),
-        ("2e", f"Sets an optimistically unchoked neighbor every m={m} seconds", seed_first,
-         r"optimistically unchoked neighbor", 5, optimistic_rounds),
-        ("3a", "Sends 'request'", leech_first, r"\[SEND\] request", 3, None),
-        ("3b", "Sends 'have'", leech_first, r"\[SEND\] have", 3, None),
-        ("3c", "Sends 'not interested'", seed_first, r"\[SEND\] not interested", 3, None),
-        ("3d", "Sends 'interested'", leech_first, r"\[SEND\] interested", 3, None),
-        ("3e", "Sends 'piece'", seed_first, r"\[SEND\] piece", 3, None),
-        ("3f", "Receives 'have' and updates that peer's bitfield", leech_first,
-         r"received the 'have' message|\[BITFIELD\] updated", 4, None),
-        ("1c/4", "Every peer gets the complete file, then all peers stop on their own", leech_first,
-         r"complete file|\[DONE\]|\[SHUTDOWN\]", 4, finished),
-    ]
-
-    out = [f"RUBRIC EVIDENCE  ·  {os.path.basename(run_dir)}",
-           f"Peers: {', '.join(order)}  ·  logs on this computer: {', '.join(logs)}",
-           f"Common.cfg: k={k}, p={p}s, m={m}s, FileName={common['FileName']}, "
-           f"FileSize={common['FileSize']}, PieceSize={common['PieceSize']}", ""]
-    found = 0
-    for code, desc, search, pattern, n, check in items:
-        out.append(f"===== {code}  {desc} " + "=" * max(3, 70 - len(desc)))
-        rx = re.compile(pattern, re.IGNORECASE)
-        pid, hits = next(((pid, h) for pid in search for h in [[l for l in logs.get(pid, []) if rx.search(l)]] if h),
-                         (None, []))
-        if hits:
-            found += 1
-            out.append(f"From log_peer_{pid}.log:")
-            out += ["    " + line for line in hits[:n]]
-            if check:
-                out.append(check(pid) if check in (choke_rounds, optimistic_rounds) else check())
-        else:
-            out.append("NOT FOUND in any log on this computer.")
-        out.append("")
-    out.append(f"Evidence found for {found} of {len(items)} rubric items.")
-
-    path = os.path.join(run_dir, "rubric_evidence.txt")
-    open(path, "w").write("\n".join(out) + "\n")
-    return path, found, len(items)
-
-
 # ---------------------------------------------------------------- one transfer
 
 def table(ids, total, run_dir, procs, remote):
@@ -329,8 +227,6 @@ def run(source, ids, hosts, lobby=None):
                   f"{os.path.relpath(run_dir, ROOT)}/"
                   + (f"\n  [red]Stopped after {RUN_LIMIT} s (RUN_LIMIT); raise it for bigger files.[/red]" if timed_out else "")
                   + "\n")
-    report, found, total_items = write_rubric_report(run_dir)
-    console.print(f"  Rubric evidence ({found} of {total_items} items found): {os.path.relpath(report, ROOT)}\n")
     input("  Press Enter to return to the menu")
 
 
@@ -356,7 +252,7 @@ def main():
             ids = [1001] + sorted(lobby.devices)
             hosts = [ip] + [lobby.devices[pid]["ip"] for pid in ids[1:]]
             # Extra peers on this computer: with k=2, choking only shows when there are 4+ peers, and
-            # their logs (request/have/interested sent) stay here for the rubric walkthrough.
+            # their logs (request/have/interested sent) stay here.
             room = MAX_PEERS - len(ids)
             extra = ask(f"  Extra peers to run on this computer? (0-{room}, 2 recommended) > ", set(range(room + 1)))
             ids += [ids[-1] + 1 + i for i in range(extra)]
